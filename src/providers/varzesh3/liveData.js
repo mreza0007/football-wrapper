@@ -73,7 +73,8 @@ function offsetPath(offset) {
 
 async function fetchLivescoreByOffset(offset, options = {}) {
   const path = offsetPath(offset);
-  const request = options.requestJson || requestJson;
+  // Two four-second attempts fit inside the backend's ten-second read budget.
+  const request = options.requestJson || (url => requestJson(url, { retries: 1, timeoutMs: 4000 }));
   const { baseUrl } = getConfig();
   const root = await request(`${baseUrl}/livescore/${path}`);
   if (!Array.isArray(root) && ![root?.leagues, root?.items, root?.data,
