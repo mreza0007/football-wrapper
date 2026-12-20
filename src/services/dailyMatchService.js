@@ -58,6 +58,53 @@ function supportedScopes() {
   return scopes.filter(scope => scopes.filter(other => other.leagueId === scope.leagueId).length === 1);
 }
 
+const MAX_SCHEDULE_AGE_MS = 6 * 60 * 60 * 1000;
+
+function cachedSchedule(date, now) {
+  const groups = [];
+  const errors = [];
+  for (const { competition, season, leagueId } of supportedScopes()) {
+    const key = competition.competition_key;
+    const seasonKey = season.season_key;
+    const mapping = varzesh3.getSeasonMapping(key, seasonKey);
+    const cached = varzesh3.peekRecentSeasonMatches(
+      leagueId, mapping.provider_season_id, MAX_SCHEDULE_AGE_MS
+    );
+    if (!Array.isArray(cached?.matches)) continue;
+    const normalized = varzesh3.normalizeMatches(cached.matches, {
+      competitionKey: key, seasonKey
+    }).matches;
+    const matches = [];
+    for (const match of normalized) {
+      const kickoff = dailyKickoff(match.kickoff_utc);
+      if (!kickoff || tehranDate(Date.parse(kickoff)) !== date) continue;
+      const {
+        provider, external_match_id, home_external_team_id, away_external_team_id,
+        minute, live_phase, ...safe
+      } = match;
+      // Cached fixtures are schedule evidence only. Never claim a live or final score.
+      const upcoming = Date.parse(kickoff) > now && match.status === 'upcoming';
+      matches.push({
+        ...safe, status: upcoming ? 'upcoming' : 'pending_result',
+        is_live: false, is_upcoming: upcoming, is_finished: false,
+        home_score: null, away_score: null, home_penalties: null, away_penalties: null,
+        warnings: [...(match.warnings || []), 'cached_schedule_unverified']
+      });
+    }
+    if (!matches.length) continue;
+    matches.sort((a, b) => Date.parse(a.kickoff_utc) - Date.parse(b.kickoff_utc) || a.id.localeCompare(b.id));
+    groups.push({
+      competition: { key, name: competition.name_en, name_fa: competition.name_fa,
+        season_key: seasonKey, type: competition.type },
+      matches
+    });
+    // MatchPulse treats any errors as an incomplete discovery, so this cannot seed live alerts.
+    errors.push({ competition_key: key, season_key: seasonKey,
+      code: 'cached_schedule', message: 'Live source unavailable; cached fixtures only.' });
+  }
+  return { date, groups, errors };
+}
+
 async function getMatchesByDate(date, options = {}) {
   const now = options.now || Date.now;
   const startedDay = tehranDate(now());
@@ -66,7 +113,13 @@ async function getMatchesByDate(date, options = {}) {
   try {
     records = await varzesh3.getLivescoreByOffset(offset);
   } catch (error) {
-    if (error instanceof ProviderRequestError) throw new PublicApiError(502, 'Provider unavailable');
+    if (error instanceof ProviderRequestError) {
+      if (tehranDate(now()) === startedDay) {
+        const fallback = cachedSchedule(date, now());
+        if (fallback.groups.length) return fallback;
+      }
+      throw new PublicApiError(502, 'Provider unavailable');
+    }
     throw error;
   }
   if (!Array.isArray(records) || tehranDate(now()) !== startedDay) {
@@ -109,6 +162,10 @@ async function getMatchesByDate(date, options = {}) {
       },
       matches
     });
+  }
+  if (!groups.length) {
+    const fallback = cachedSchedule(date, now());
+    if (fallback.groups.length) return fallback;
   }
   return { date, groups, errors: [] };
 }

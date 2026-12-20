@@ -95,6 +95,7 @@ function createSeasonDataCache(options = {}) {
       if (refreshGeneration === generation) {
         touch(key, {
           value: snapshot,
+          cachedAt: now(),
           expiresAt: now() + ttlMs
         });
         enforceBound();
@@ -170,6 +171,13 @@ function createSeasonDataCache(options = {}) {
     return entry ? structuredClone(entry.value) : null;
   }
 
+  // Read only: never starts a provider refresh.
+  function peekRecentMatches(provider, leagueId, seasonId, maxAgeMs) {
+    const entry = entries.get(normalizedCacheKey(provider, 'matches', leagueId, seasonId));
+    if (!entry || now() - entry.cachedAt > maxAgeMs) return null;
+    return structuredClone(entry.value);
+  }
+
   function keys() {
     return [...entries.keys()];
   }
@@ -178,7 +186,7 @@ function createSeasonDataCache(options = {}) {
     return entries.size;
   }
 
-  return { clear, getMatches, getStandings, keys, peek, size };
+  return { clear, getMatches, getStandings, keys, peek, peekRecentMatches, size };
 }
 
 module.exports = {
