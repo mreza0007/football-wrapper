@@ -89,7 +89,7 @@ test('HTTP client rejects non-JSON responses without retrying', async () => {
   assert.equal(calls, 1);
 });
 
-test('livescore keeps a shorter budget without modifying the season client', async t => {
+test('livescore allows a slow response without modifying the season client', async t => {
   const { fetchLivescoreByOffset } = require('../src/providers/varzesh3/liveData');
   const limits = [];
   t.mock.method(AbortSignal, 'timeout', (ms) => {
@@ -98,7 +98,7 @@ test('livescore keeps a shorter budget without modifying the season client', asy
   });
   t.mock.method(globalThis, 'fetch', async () => response({}, 502));
   await assert.rejects(fetchLivescoreByOffset(0), ProviderRequestError);
-  assert.deepEqual(limits, [4000, 4000].map(ms => Math.min(getConfig().timeoutMs, ms)));
+  assert.deepEqual(limits, [Math.min(getConfig().timeoutMs, 35000)]);
   await requestJson('https://example.test/data', { fetchImpl: async () => response([]) });
   assert.equal(limits.at(-1), getConfig().timeoutMs);
 });

@@ -111,7 +111,7 @@ async function getMatchesByDate(date, options = {}) {
   const offset = dateOffset(date, now());
   let records;
   try {
-    records = await varzesh3.getLivescoreByOffset(offset);
+    records = await varzesh3.getFreshLivescoreByOffset(offset);
   } catch (error) {
     if (error instanceof ProviderRequestError) {
       if (tehranDate(now()) === startedDay) {

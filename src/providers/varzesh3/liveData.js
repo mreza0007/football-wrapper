@@ -73,8 +73,7 @@ function offsetPath(offset) {
 
 async function fetchLivescoreByOffset(offset, options = {}) {
   const path = offsetPath(offset);
-  // Two four-second attempts fit inside the backend's ten-second read budget.
-  const request = options.requestJson || (url => requestJson(url, { retries: 1, timeoutMs: 4000 }));
+  const request = options.requestJson || (url => requestJson(url, { retries: 0, timeoutMs: 35000 }));
   const { baseUrl } = getConfig();
   const root = await request(`${baseUrl}/livescore/${path}`);
   if (!Array.isArray(root) && ![root?.leagues, root?.items, root?.data,
@@ -132,6 +131,16 @@ function createLivescoreCache(options = {}) {
     }
   }
 
+  // Refresh independently of the HTTP request. Expired snapshots must never
+  // be returned as live data, including to notification consumers.
+  function getFast() {
+    if (cached !== null && now() < expiresAt) return structuredClone(cached);
+    if (!inFlight) {
+      void get().catch(() => {});
+    }
+    throw new ProviderRequestError('warming');
+  }
+
   function clear() {
     cached = null;
     expiresAt = 0;
@@ -143,7 +152,7 @@ function createLivescoreCache(options = {}) {
     return cached === null ? null : structuredClone(cached);
   }
 
-  return { clear, get, peek };
+  return { clear, get, getFast, peek };
 }
 
 function createOffsetLivescoreCache(options = {}) {
@@ -172,7 +181,22 @@ function createOffsetLivescoreCache(options = {}) {
     }
     return caches.get(offset).get();
   }
-  return { get, clear };
+  function getFast(offset = 0) {
+    // Initialize the offset and invalidate at Tehran midnight without waiting.
+    offsetPath(offset);
+    const currentDay = dayFormat.format(new Date(now()));
+    if (currentDay !== day) {
+      clear();
+      day = currentDay;
+    }
+    if (!caches.has(offset)) {
+      caches.set(offset, createLivescoreCache({
+        ...options, now, fetchMatches: () => fetchMatches(offset)
+      }));
+    }
+    return caches.get(offset).getFast();
+  }
+  return { get, getFast, clear };
 }
 
 const defaultCache = createOffsetLivescoreCache();
@@ -184,6 +208,7 @@ module.exports = {
   createOffsetLivescoreCache,
   fetchLivescoreByOffset,
   getLivescoreByOffset: defaultCache.get,
+  getFreshLivescoreByOffset: defaultCache.getFast,
   fetchTodayLivescore,
   flattenTodayLivescore,
   getTodayLivescore: () => defaultCache.get(0),

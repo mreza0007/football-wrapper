@@ -38,7 +38,7 @@ test('outage or empty daily feed falls back to recent scoped fixtures without sc
       entry(104,date+'T21:00:00Z',1)
     ] };
   });
-  const daily = t.mock.method(provider,'getLivescoreByOffset',async () => { throw new ProviderRequestError('timeout'); });
+  const daily = t.mock.method(provider,'getFreshLivescoreByOffset',async () => { throw new ProviderRequestError('timeout'); });
   await assert.rejects(getMatchesByDate(date,{now}), /Provider unavailable/);
   await provider.getSeasonMatches(3,902037);
   for (const empty of [false,true]) {
@@ -64,4 +64,25 @@ test('outage or empty daily feed falls back to recent scoped fixtures without sc
   assert.equal(recovered.groups[0].matches.length,1);
   assert.equal(recovered.errors.length,0);
   assert.equal(calls,1);
+});
+test('slow background refresh does not block or expose expired live scores', async () => {
+  let clock = 0, calls = 0, release;
+  const cache = provider.createLivescoreCache({
+    now: () => clock, ttlMs: 10000,
+    fetchMatches: () => { calls++; return new Promise(resolve => { release = resolve; }); }
+  });
+  assert.throws(() => cache.getFast(), /Varzesh3 request failed/);
+  assert.throws(() => cache.getFast());
+  assert.equal(calls,1);
+  clock = 15000;
+  release([{id:1,isLive:true}]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cache.getFast()[0].id,1);
+  clock = 25001;
+  assert.throws(() => cache.getFast());
+  assert.equal(calls,2);
+  release([]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(cache.getFast(),[]);
+  cache.clear();
 });
