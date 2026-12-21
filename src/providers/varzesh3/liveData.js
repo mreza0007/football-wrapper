@@ -125,7 +125,10 @@ async function fetchLivescoreByOffset(offset, options = {}) {
   const { baseUrl } = getConfig();
   let root;
   try {
-    root = await request(`${baseUrl}/livescore/${path}`);
+    // The website refreshes its API URL with an e cache key. Use a
+    // minute-bounded key so intermediary caches cannot pin an old day.
+    const cacheKey = Math.floor(Date.now() / 60000) * 60000;
+    root = await request(`${baseUrl}/livescore/${path}?e${cacheKey}`);
   } catch (error) {
     if (offset === 0 && !options.requestJson) return fetchTodayWebsite();
     throw error;
