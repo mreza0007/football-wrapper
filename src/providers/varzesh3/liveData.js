@@ -103,6 +103,15 @@ function todayLeaguesFromHtml(html) {
   throw new ProviderRequestError('invalid_json');
 }
 
+function containsToday(records) {
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' });
+  const today = format.format(new Date());
+  return records.some(match => {
+    const kickoff = Date.parse(match.startOnUtc);
+    return Number.isFinite(kickoff) && format.format(kickoff) === today;
+  });
+}
+
 async function fetchTodayWebsite(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   try {
@@ -112,7 +121,9 @@ async function fetchTodayWebsite(options = {}) {
     if (!response.ok) throw new ProviderRequestError('http', response.status);
     const html = await response.text();
     if (html.length > 2000000) throw new ProviderRequestError('invalid_json');
-    return flattenTodayLivescore(todayLeaguesFromHtml(html));
+    const records = flattenTodayLivescore(todayLeaguesFromHtml(html));
+    if (records.length && !containsToday(records)) throw new ProviderRequestError('stale');
+    return records;
   } catch (error) {
     if (error instanceof ProviderRequestError) throw error;
     throw new ProviderRequestError('network');
@@ -141,14 +152,7 @@ async function fetchLivescoreByOffset(offset, options = {}) {
   // A successful HTTP response can still be an old CDN snapshot. Confirm the
   // requested Tehran day before treating it as today's live scoreboard.
   if (offset === 0 && !options.requestJson && records.length) {
-    const dayFormat = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit'
-    });
-    const today = dayFormat.format(new Date());
-    if (!records.some(match => match.startOnUtc &&
-      dayFormat.format(new Date(match.startOnUtc)) === today)) {
-      return fetchTodayWebsite();
-    }
+    if (!containsToday(records)) return fetchTodayWebsite();
   }
   return records;
 }
@@ -203,12 +207,21 @@ function createLivescoreCache(options = {}) {
 
   // Refresh independently of the HTTP request. Expired snapshots must never
   // be returned as live data, including to notification consumers.
-  function getFast() {
+  async function getFast() {
     if (cached !== null && now() < expiresAt) return structuredClone(cached);
-    if (!inFlight) {
-      void get().catch(() => {});
+    // Join the shared refresh within the caller's budget. A timeout only
+    // releases this caller; the refresh can still populate the next poll.
+    let timer;
+    try {
+      return await Promise.race([
+        get(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new ProviderRequestError('warming')), options.waitMs ?? 5500);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
-    throw new ProviderRequestError('warming');
   }
 
   function clear() {

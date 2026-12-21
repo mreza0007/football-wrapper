@@ -68,22 +68,21 @@ test('outage or empty daily feed falls back to recent scoped fixtures without sc
 test('slow background refresh does not block or expose expired live scores', async () => {
   let clock = 0, calls = 0, release;
   const cache = provider.createLivescoreCache({
-    now: () => clock, ttlMs: 10000,
+    now: () => clock, ttlMs: 10000, waitMs: 5,
     fetchMatches: () => { calls++; return new Promise(resolve => { release = resolve; }); }
   });
-  assert.throws(() => cache.getFast(), /Varzesh3 request failed/);
-  assert.throws(() => cache.getFast());
+  await Promise.all([1, 2].map(() => assert.rejects(cache.getFast(), {kind:'warming'})));
   assert.equal(calls,1);
   clock = 15000;
   release([{id:1,isLive:true}]);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(cache.getFast()[0].id,1);
+  assert.equal((await cache.getFast())[0].id,1);
   clock = 25001;
-  assert.throws(() => cache.getFast());
+  await assert.rejects(cache.getFast(), {kind:"warming"});
   assert.equal(calls,2);
   release([]);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(cache.getFast(),[]);
+  assert.deepEqual(await cache.getFast(),[]);
   cache.clear();
 });
 test('extracts the selected day from rendered website data when the API snapshot is stale', () => {
@@ -92,4 +91,20 @@ test('extracts the selected day from rendered website data when the API snapshot
   const html='<script>self.__next_f.push([1,'+JSON.stringify(text)+'])</script>';
   assert.deepEqual(provider.todayLeaguesFromHtml(html),league);
   assert.throws(()=>provider.todayLeaguesFromHtml('<html></html>'), /Varzesh3 request failed/);
+});
+
+test('cold and expired daily readers join a quick live refresh immediately', async () => {
+  let clock = 0, calls = 0;
+  const cache = provider.createLivescoreCache({
+    now: () => clock, ttlMs: 10000,
+    fetchMatches: async () => [{ id: ++calls, isLive: true }]
+  });
+  for (const id of [1, 2]) {
+    const [a,b] = await Promise.all([cache.getFast(), cache.getFast()]);
+    assert.deepEqual(a, [{id, isLive:true}]);
+    assert.deepEqual(a,b);
+    assert.notEqual(a,b);
+    clock += 15000;
+  }
+  assert.equal(calls,2);
 });
