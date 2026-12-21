@@ -98,7 +98,7 @@ test('livescore allows a slow response without modifying the season client', asy
   });
   t.mock.method(globalThis, 'fetch', async () => response({}, 502));
   await assert.rejects(fetchLivescoreByOffset(0), ProviderRequestError);
-  assert.deepEqual(limits, [Math.min(getConfig().timeoutMs, 35000)]);
+  assert.deepEqual(limits, [Math.min(getConfig().timeoutMs, 35000), 30000]);
   await requestJson('https://example.test/data', { fetchImpl: async () => response([]) });
   assert.equal(limits.at(-1), getConfig().timeoutMs);
 });

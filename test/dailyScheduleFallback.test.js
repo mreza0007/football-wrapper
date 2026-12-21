@@ -86,3 +86,10 @@ test('slow background refresh does not block or expose expired live scores', asy
   assert.deepEqual(cache.getFast(),[]);
   cache.clear();
 });
+test('extracts the selected day from rendered website data when the API snapshot is stale', () => {
+  const league=[{id:3,sport:1,dates:[{matches:[{id:77,startOnUtc:'2026-12-21T12:00:00Z',isLive:true}]}]}];
+  const text=JSON.stringify({title:'امروز',selected:true,_links:[],id:3,dataFetched:true,leagues:league});
+  const html='<script>self.__next_f.push([1,'+JSON.stringify(text)+'])</script>';
+  assert.deepEqual(provider.todayLeaguesFromHtml(html),league);
+  assert.throws(()=>provider.todayLeaguesFromHtml('<html></html>'), /Varzesh3 request failed/);
+});

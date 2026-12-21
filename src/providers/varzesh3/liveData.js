@@ -71,16 +71,83 @@ function offsetPath(offset) {
   return offset === 0 ? 'today' : String(offset);
 }
 
+function extractJsonArray(text, start) {
+  let depth = 0, quoted = false, escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === '[') depth += 1;
+    else if (char === ']' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+  }
+  throw new ProviderRequestError('invalid_json');
+}
+
+function todayLeaguesFromHtml(html) {
+  // The site's Next.js HTML embeds its selected, server-rendered day as JSON.
+  // Decode only the script string containing that selected day.
+  for (const match of html.matchAll(/self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)/g)) {
+    let chunk;
+    try { chunk = JSON.parse(match[1]); } catch { continue; }
+    const day = /"title":"امروز","selected":true/.exec(chunk);
+    if (!day) continue;
+    const marker = '"dataFetched":true,"leagues":';
+    const start = chunk.indexOf(marker, day.index);
+    if (start < 0 || start - day.index > 500) continue;
+    const arrayStart = start + marker.length;
+    return extractJsonArray(chunk, arrayStart);
+  }
+  throw new ProviderRequestError('invalid_json');
+}
+
+async function fetchTodayWebsite(options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  try {
+    const response = await fetchImpl('https://www.varzesh3.ir/livescore', {
+      signal: AbortSignal.timeout(30000), headers: { accept: 'text/html' }
+    });
+    if (!response.ok) throw new ProviderRequestError('http', response.status);
+    const html = await response.text();
+    if (html.length > 2000000) throw new ProviderRequestError('invalid_json');
+    return flattenTodayLivescore(todayLeaguesFromHtml(html));
+  } catch (error) {
+    if (error instanceof ProviderRequestError) throw error;
+    throw new ProviderRequestError('network');
+  }
+}
+
 async function fetchLivescoreByOffset(offset, options = {}) {
   const path = offsetPath(offset);
   const request = options.requestJson || (url => requestJson(url, { retries: 0, timeoutMs: 35000 }));
   const { baseUrl } = getConfig();
-  const root = await request(`${baseUrl}/livescore/${path}`);
+  let root;
+  try {
+    root = await request(`${baseUrl}/livescore/${path}`);
+  } catch (error) {
+    if (offset === 0 && !options.requestJson) return fetchTodayWebsite();
+    throw error;
+  }
   if (!Array.isArray(root) && ![root?.leagues, root?.items, root?.data,
     root?.data?.leagues, root?.data?.items].some(Array.isArray)) {
     throw new ProviderRequestError('invalid_json');
   }
-  return flattenTodayLivescore(root);
+  const records = flattenTodayLivescore(root);
+  // A successful HTTP response can still be an old CDN snapshot. Confirm the
+  // requested Tehran day before treating it as today's live scoreboard.
+  if (offset === 0 && !options.requestJson && records.length) {
+    const dayFormat = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit'
+    });
+    const today = dayFormat.format(new Date());
+    if (!records.some(match => match.startOnUtc &&
+      dayFormat.format(new Date(match.startOnUtc)) === today)) {
+      return fetchTodayWebsite();
+    }
+  }
+  return records;
 }
 
 function configuredCacheTtl() {
@@ -210,6 +277,7 @@ module.exports = {
   getLivescoreByOffset: defaultCache.get,
   getFreshLivescoreByOffset: defaultCache.getFast,
   fetchTodayLivescore,
+  todayLeaguesFromHtml,
   flattenTodayLivescore,
   getTodayLivescore: () => defaultCache.get(0),
   normalizeProviderMatchId
