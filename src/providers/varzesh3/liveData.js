@@ -71,16 +71,90 @@ function offsetPath(offset) {
   return offset === 0 ? 'today' : String(offset);
 }
 
+function extractJsonArray(text, start) {
+  let depth = 0, quoted = false, escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === '[') depth += 1;
+    else if (char === ']' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+  }
+  throw new ProviderRequestError('invalid_json');
+}
+
+function todayLeaguesFromHtml(html) {
+  // The site's Next.js HTML embeds its selected, server-rendered day as JSON.
+  // Decode only the script string containing that selected day.
+  for (const match of html.matchAll(/self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)/g)) {
+    let chunk;
+    try { chunk = JSON.parse(match[1]); } catch { continue; }
+    const day = /"title":"امروز","selected":true/.exec(chunk);
+    if (!day) continue;
+    const marker = '"dataFetched":true,"leagues":';
+    const start = chunk.indexOf(marker, day.index);
+    if (start < 0 || start - day.index > 500) continue;
+    const arrayStart = start + marker.length;
+    return extractJsonArray(chunk, arrayStart);
+  }
+  throw new ProviderRequestError('invalid_json');
+}
+
+function containsToday(records) {
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' });
+  const today = format.format(new Date());
+  return records.some(match => {
+    const kickoff = Date.parse(match.startOnUtc);
+    return Number.isFinite(kickoff) && format.format(kickoff) === today;
+  });
+}
+
+async function fetchTodayWebsite(options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  try {
+    const response = await fetchImpl('https://www.varzesh3.ir/livescore', {
+      signal: AbortSignal.timeout(30000), headers: { accept: 'text/html' }
+    });
+    if (!response.ok) throw new ProviderRequestError('http', response.status);
+    const html = await response.text();
+    if (html.length > 2000000) throw new ProviderRequestError('invalid_json');
+    const records = flattenTodayLivescore(todayLeaguesFromHtml(html));
+    if (records.length && !containsToday(records)) throw new ProviderRequestError('stale');
+    return records;
+  } catch (error) {
+    if (error instanceof ProviderRequestError) throw error;
+    throw new ProviderRequestError('network');
+  }
+}
+
 async function fetchLivescoreByOffset(offset, options = {}) {
   const path = offsetPath(offset);
-  const request = options.requestJson || requestJson;
+  const request = options.requestJson || (url => requestJson(url, { retries: 0, timeoutMs: 35000 }));
   const { baseUrl } = getConfig();
-  const root = await request(`${baseUrl}/livescore/${path}`);
+  let root;
+  try {
+    // The website refreshes its API URL with an e cache key. Use a
+    // minute-bounded key so intermediary caches cannot pin an old day.
+    const cacheKey = Math.floor(Date.now() / 60000) * 60000;
+    root = await request(`${baseUrl}/livescore/${path}?e${cacheKey}`);
+  } catch (error) {
+    if (offset === 0 && !options.requestJson) return fetchTodayWebsite();
+    throw error;
+  }
   if (!Array.isArray(root) && ![root?.leagues, root?.items, root?.data,
     root?.data?.leagues, root?.data?.items].some(Array.isArray)) {
     throw new ProviderRequestError('invalid_json');
   }
-  return flattenTodayLivescore(root);
+  const records = flattenTodayLivescore(root);
+  // A successful HTTP response can still be an old CDN snapshot. Confirm the
+  // requested Tehran day before treating it as today's live scoreboard.
+  if (offset === 0 && !options.requestJson && records.length) {
+    if (!containsToday(records)) return fetchTodayWebsite();
+  }
+  return records;
 }
 
 function configuredCacheTtl() {
@@ -131,6 +205,25 @@ function createLivescoreCache(options = {}) {
     }
   }
 
+  // Refresh independently of the HTTP request. Expired snapshots must never
+  // be returned as live data, including to notification consumers.
+  async function getFast() {
+    if (cached !== null && now() < expiresAt) return structuredClone(cached);
+    // Join the shared refresh within the caller's budget. A timeout only
+    // releases this caller; the refresh can still populate the next poll.
+    let timer;
+    try {
+      return await Promise.race([
+        get(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new ProviderRequestError('warming')), options.waitMs ?? 5500);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function clear() {
     cached = null;
     expiresAt = 0;
@@ -142,7 +235,7 @@ function createLivescoreCache(options = {}) {
     return cached === null ? null : structuredClone(cached);
   }
 
-  return { clear, get, peek };
+  return { clear, get, getFast, peek };
 }
 
 function createOffsetLivescoreCache(options = {}) {
@@ -171,7 +264,22 @@ function createOffsetLivescoreCache(options = {}) {
     }
     return caches.get(offset).get();
   }
-  return { get, clear };
+  function getFast(offset = 0) {
+    // Initialize the offset and invalidate at Tehran midnight without waiting.
+    offsetPath(offset);
+    const currentDay = dayFormat.format(new Date(now()));
+    if (currentDay !== day) {
+      clear();
+      day = currentDay;
+    }
+    if (!caches.has(offset)) {
+      caches.set(offset, createLivescoreCache({
+        ...options, now, fetchMatches: () => fetchMatches(offset)
+      }));
+    }
+    return caches.get(offset).getFast();
+  }
+  return { get, getFast, clear };
 }
 
 const defaultCache = createOffsetLivescoreCache();
@@ -183,7 +291,9 @@ module.exports = {
   createOffsetLivescoreCache,
   fetchLivescoreByOffset,
   getLivescoreByOffset: defaultCache.get,
+  getFreshLivescoreByOffset: defaultCache.getFast,
   fetchTodayLivescore,
+  todayLeaguesFromHtml,
   flattenTodayLivescore,
   getTodayLivescore: () => defaultCache.get(0),
   normalizeProviderMatchId

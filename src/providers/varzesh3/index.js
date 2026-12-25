@@ -48,6 +48,8 @@ function getSeasonStandings(leagueId, seasonId) {
 module.exports = {
   providerKey,
   clearSeasonDataCache: defaultSeasonDataCache.clear,
+  peekRecentSeasonMatches: (leagueId, seasonId, maxAgeMs) =>
+    defaultSeasonDataCache.peekRecentMatches(providerKey, leagueId, seasonId, maxAgeMs),
   getCompetitionMapping,
   getSeasonMatches,
   getSeasonMapping,

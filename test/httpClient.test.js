@@ -88,3 +88,26 @@ test('HTTP client rejects non-JSON responses without retrying', async () => {
   );
   assert.equal(calls, 1);
 });
+
+test('livescore allows a slow response without modifying the season client', async t => {
+  const { fetchLivescoreByOffset } = require('../src/providers/varzesh3/liveData');
+  const limits = [];
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    limits.push(ms);
+    return new AbortController().signal;
+  });
+  t.mock.method(globalThis, 'fetch', async () => response({}, 502));
+  await assert.rejects(fetchLivescoreByOffset(0), ProviderRequestError);
+  assert.deepEqual(limits, [Math.min(getConfig().timeoutMs, 35000), 30000]);
+  await requestJson('https://example.test/data', { fetchImpl: async () => response([]) });
+  assert.equal(limits.at(-1), getConfig().timeoutMs);
+});
+
+test('live snapshots expose an explicit clock without inferring one from kickoff', () => {
+  const { normalizeMatches } = require('../src/providers/varzesh3/normalizers');
+  const snapshot = liveTime => normalizeMatches([{
+    match: { id: 45, isLive: true, liveTime, host: { id: 1 }, guest: { id: 2 } }, date: {}
+  }], { competitionKey: 'example', seasonKey: '2026' }).matches[0];
+  assert.equal(snapshot('67').minute, 67);
+  assert.equal(snapshot(null).minute, null);
+});

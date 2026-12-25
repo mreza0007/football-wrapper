@@ -32,7 +32,7 @@ function isTimeout(error) {
 }
 
 async function requestJson(url, options = {}) {
-  const { timeoutMs } = getConfig();
+  const timeoutMs = Math.min(getConfig().timeoutMs, options.timeoutMs ?? Infinity);
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const retries = options.retries ?? DEFAULT_RETRIES;
 
